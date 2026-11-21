@@ -91,17 +91,29 @@ table.items .cq{width:90px}.items .cs{width:130px}.items .co{width:140px}.items 
 .estado{font-size:13px;color:var(--muted);margin-right:auto;align-self:center}
 </style>
 
-<header><div class="wrap"><h1>Formato de salida de materiales / equipo</h1><div class="sub">Llena el pase, agrega fotos y descárgalo en Word o PDF tamaño carta</div></div></header>
+<header><div class="wrap"><h1>Formato de salida de materiales / equipo</h1><div class="sub">Llena el pase, agrega fotos y descárgalo en Word o PDF tamaño carta</div>
+<div class="sub" id="userBar" hidden style="margin-top:6px">👤 <b id="userName"></b> · <a href="#" id="logout" style="color:inherit">Salir</a></div></div></header>
+<div id="login" hidden style="position:fixed;inset:0;z-index:50;background:rgba(20,20,20,.55);display:grid;place-items:center;padding:20px">
+  <div class="card" style="width:min(360px,100%);display:grid;gap:12px;text-align:center">
+    <h2 style="margin:0">Entrar con tu PIN</h2>
+    <p class="hint" style="margin:0">Tus pases se guardan con tu usuario y los ves en cualquier celular o computadora.</p>
+    <input id="pinIn" type="password" inputmode="numeric" maxlength="6" autocomplete="off" style="text-align:center;font-size:24px;letter-spacing:.3em">
+    <div id="loginMsg" class="hint" style="color:#B3261E" hidden></div>
+    <button class="primary" id="pinOk" type="button">Entrar</button>
+    <p class="hint" style="margin:0">Es el mismo PIN del portal I2M Obra.</p>
+  </div>
+</div>
 <main class="wrap">
   <section class="card" aria-labelledby="h-mis">
     <h2 id="h-mis">📁 Mis pases guardados <span class="count" id="scount"></span></h2>
+    <label id="todosBox" hidden style="display:flex;gap:6px;align-items:center;font-size:14px;margin:-4px 0 8px"><input type="checkbox" id="verTodos"> Ver los pases de todos los usuarios (Admin)</label>
     <div class="row">
       <input id="sbuscar" type="search" placeholder="Buscar por empresa, material, justificación o fecha" aria-label="Buscar pases guardados" style="flex:1 1 16rem">
       <select id="sfiltro" aria-label="Filtrar" style="padding:9px 10px;border:1px solid var(--line);border-radius:7px;background:var(--field);color:var(--ink);font:inherit"><option value="">Todos</option><option value="borrador">Borradores</option><option value="emitido">Emitidos</option></select>
     </div>
     <div class="saved" id="saved"></div>
     <p class="hint" id="sempty">Todavía no hay pases guardados. Usa “Guardar borrador”, o al descargar el PDF/Word se guarda solo como emitido.</p>
-    <p class="hint">Se guardan en este dispositivo (con fotos). Si borras los datos del navegador se pierden.</p>
+    <p class="hint" id="shint">Se guardan con tu usuario (con fotos): los ves desde cualquier celular o computadora entrando con tu PIN.</p>
   </section>
 
   <section class="card">
@@ -629,7 +641,17 @@ $('newPase').onclick=async function(){
 };
 
 
-/* ---- pases guardados (IndexedDB, con fotos) ---- */
+/* ---- pases guardados POR USUARIO (servidor), con respaldo en el equipo si no hay señal ---- */
+var API='https://script.google.com/macros/s/AKfycbz0SDw7vafw0_khLefw8pDp-geYA5kgc7w1jJjUH48s3wWhAmI286mxOHkauAvMgLnv/exec';
+var PIN=(function(){try{return localStorage.getItem('pasesPin')||'';}catch(e){return '';}})(), USUARIO='', ADMIN=false, RES={}, ULT_GUARDADO={};
+async function api(a,extra){
+  var r=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({app:'pases',pin:PIN,a:a},extra||{}))});
+  var j;try{j=await r.json();}catch(e){throw new Error('Sin respuesta del servidor');}
+  if(!j.ok)throw new Error(j.error||'Error');return j;
+}
+function b2s(u8){u8=u8 instanceof Uint8Array?u8:new Uint8Array(u8);var s='',k=0x8000;for(var i=0;i<u8.length;i+=k)s+=String.fromCharCode.apply(null,u8.subarray(i,i+k));return btoa(s);}
+function s2b(b64){var s=atob(b64),a=new Uint8Array(s.length);for(var i=0;i<s.length;i++)a[i]=s.charCodeAt(i);return a;}
+/* respaldo local (IndexedDB): pases que no se pudieron subir y pases viejos guardados antes en este equipo */
 var DBP=null;
 function dbOpen(){
   if(DBP)return DBP;
@@ -642,37 +664,65 @@ function dbOpen(){
   return DBP;
 }
 function tx(mode,fn){return dbOpen().then(function(db){return new Promise(function(res,rej){var t=db.transaction('pases',mode),s=t.objectStore('pases'),out;out=fn(s);t.oncomplete=function(){res(out&&out.result!==undefined?out.result:out);};t.onerror=function(){rej(t.error);};t.onabort=function(){rej(t.error||new Error('No se pudo guardar (¿espacio lleno?)'));};});});}
-function dbAll(){return tx('readonly',function(s){return s.getAll();});}
-function dbGet(id){return tx('readonly',function(s){return s.get(id);});}
-function dbPut(o){return tx('readwrite',function(s){s.put(o);});}
-function dbDel(id){return tx('readwrite',function(s){s.delete(id);});}
+function locAll(){return tx('readonly',function(s){return s.getAll();}).catch(function(){return [];});}
+function locPut(o){return tx('readwrite',function(s){s.put(o);});}
+function locDel(id){return tx('readwrite',function(s){s.delete(id);}).catch(function(){});}
+function aServidor(o){var d=Object.assign({},o);d.photos=(o.photos||[]).map(function(p){return {b64:b2s(p.bytes),w:p.w,h:p.h,caption:p.caption||''};});delete d.pend;delete d.dueno;return d;}
+function deServidor(d){d.photos=(d.photos||[]).map(function(p){return {bytes:s2b(p.b64),w:p.w,h:p.h,caption:p.caption||''};});return d;}
+async function subirPendientes(){   // sube lo que quedó en el equipo (sin señal o de antes) al usuario que entró
+  var loc=await locAll(), n=0;
+  for(var k=0;k<loc.length;k++){
+    var o=loc[k]; if(o.dueno&&o.dueno!==USUARIO)continue;
+    try{await api('guardar',{doc:aServidor(o)});await locDel(o.id);n++;}catch(e){break;}
+  }
+  if(n)toast(n+(n===1?' pase guardado en este equipo se subió':' pases guardados en este equipo se subieron')+' a tu usuario');
+}
+function dbAll(){return api('lista',{todos:ADMIN&&$('verTodos').checked}).then(function(j){RES={};j.pases.forEach(function(o){RES[o.id]=o;});return locAll().then(function(loc){loc.forEach(function(o){if(!RES[o.id]&&(!o.dueno||o.dueno===USUARIO)){o.nfotos=(o.photos||[]).length;o.pendiente=true;RES[o.id]=o;}});return Object.keys(RES).map(function(k){return RES[k];});});});}
+async function dbGet(id){
+  var loc=(await locAll()).filter(function(o){return o.id===id;})[0];
+  if(loc)return loc;
+  var j=await api('get',{id:id});return deServidor(j.doc);
+}
+async function dbPut(o){
+  try{await api('guardar',{doc:aServidor(o)});await locDel(o.id);RES[o.id]=Object.assign({},o,{photos:undefined,nfotos:(o.photos||[]).length,usuario:(RES[o.id]&&RES[o.id].usuario)||USUARIO});}
+  catch(e){o.pend=true;o.dueno=USUARIO;await locPut(o);RES[o.id]=Object.assign({},o,{nfotos:(o.photos||[]).length,pendiente:true});toast('Sin conexión: el pase quedó en este equipo y se sube solo cuando haya señal');}
+}
+async function dbDel(id){var o=RES[id];if(!(o&&o.pendiente))await api('borrar',{id:id});await locDel(id);delete RES[id];}
+function huella(o){return JSON.stringify(Object.assign({},o,{actualizado:'',photos:(o.photos||[]).map(function(p){return [p.bytes.length,p.caption];})}));}
+
 function tieneAlgo(){return filled().length||photos.length||$('empresa').value.trim()||$('justificacion').value.trim();}
 function hora(iso){if(!iso)return '';var d=new Date(iso);return String(d.getDate()).padStart(2,'0')+'/'+String(d.getMonth()+1).padStart(2,'0')+'/'+d.getFullYear()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');}
 function fcorta(iso){if(!iso)return '';var p=iso.split('-');return p[2]+'/'+p[1]+'/'+p[0];}
 async function guardarPase(status,silencio){
+  if(!USUARIO){if(!silencio)toast('Primero entra con tu PIN');return;}
   if(!tieneAlgo()){if(!silencio)toast('No hay nada que guardar todavía');return;}
   var now=new Date().toISOString(), o={};
   FIELDS.forEach(function(f){o[f]=$(f).value;});
   o.items=filled().map(function(it){return {desc:it.desc||'',cant:it.cant||'',serie:it.serie||'',obs:it.obs||''};});
   o.photos=photos.map(function(p){return {bytes:p.bytes,w:p.w,h:p.h,caption:p.caption||''};});
   if(!curId)curId='p'+Date.now()+Math.random().toString(36).slice(2,6);
-  var prev=null;try{prev=await dbGet(curId);}catch(e){}
-  o.id=curId;o.creado=(prev&&prev.creado)||now;o.actualizado=now;
+  var prev=RES[curId]||null;
+  o.id=curId;o.creado=(prev&&prev.creado)||now;
   o.status=(status==='emitido'||(prev&&prev.status==='emitido'))?'emitido':'borrador';
-  o.emitido=status==='emitido'?now:((prev&&prev.emitido)||'');
-  await dbPut(o);
+  o.emitido=status==='emitido'?((prev&&prev.status==='emitido'&&prev.emitido)||now):((prev&&prev.emitido)||'');
+  var hu=huella(o);
+  if(silencio&&ULT_GUARDADO[curId]===hu)return;          // sin cambios: no se vuelve a subir
+  o.actualizado=now;
+  await dbPut(o);ULT_GUARDADO[curId]=hu;
   curStatus=o.status;curEmit=o.emitido;save();estado();listar();
-  if(!silencio)toast(o.status==='emitido'?'Cambios guardados en el pase emitido':'Borrador guardado');
+  if(!silencio)toast(o.status==='emitido'?'Cambios guardados en el pase emitido':'Borrador guardado en tu usuario');
 }
 async function abrirPase(id,copia){
-  var o=await dbGet(id);if(!o){toast('No se encontró ese pase');return;}
+  toast('Abriendo…');
+  var o;try{o=await dbGet(id);}catch(e){toast('No se pudo abrir: '+(e.message||e));return;}
+  if(!o){toast('No se encontró ese pase');return;}
   if(tieneAlgo()&&curId!==id){try{await guardarPase(curStatus==='emitido'?'emitido':'borrador',true);}catch(e){}}
   FIELDS.forEach(function(f){$(f).value=o[f]||'';});
   items=(o.items||[]).map(function(it){return {desc:it.desc,cant:it.cant,serie:it.serie,obs:it.obs};});
   photos.forEach(function(p){URL.revokeObjectURL(p.url);});
   photos=(o.photos||[]).map(function(p){var b=new Blob([p.bytes],{type:'image/jpeg'});return {bytes:p.bytes,w:p.w,h:p.h,caption:p.caption||'',url:URL.createObjectURL(b)};});
   if(copia){curId=null;curStatus='';curEmit='';$('fecha').value=today();$('fechaSolicitud').value=today();}
-  else{curId=o.id;curStatus=o.status;curEmit=o.emitido||'';}
+  else{curId=o.id;curStatus=o.status;curEmit=o.emitido||'';ULT_GUARDADO[curId]=huella(Object.assign({},o,{photos:photos}));}
   render();renderPhotos();save();estado();listar();
   $('preview').hidden=true;window.scrollTo({top:0,behavior:'smooth'});
   toast(copia?'Copia lista para un pase nuevo':'Pase abierto');
@@ -684,36 +734,62 @@ function estado(){
 }
 async function listar(){
   var box=$('saved'),all=[];
-  try{all=await dbAll();}catch(e){box.innerHTML='';$('sempty').hidden=false;$('sempty').textContent='No se pueden guardar pases en este navegador: '+(e.message||e);return;}
-  var q=$('sbuscar').value.trim().toLowerCase(), fl=$('sfiltro').value;
+  if(!USUARIO){box.innerHTML='';$('sempty').hidden=false;$('sempty').textContent='Entra con tu PIN para ver tus pases.';return;}
+  try{all=await dbAll();}catch(e){all=Object.keys(RES).map(function(k){return RES[k];});if(!all.length){box.innerHTML='';$('sempty').hidden=false;$('sempty').textContent='No se pudo cargar tus pases: '+(e.message||e);return;}}
+  var q=$('sbuscar').value.trim().toLowerCase(), fl=$('sfiltro').value, todos=ADMIN&&$('verTodos').checked;
   all.sort(function(a,b){return String(b.actualizado).localeCompare(String(a.actualizado));});
   var em=all.filter(function(o){return o.status==='emitido';}).length;
   $('scount').textContent=all.length?'· '+em+' emitido'+(em===1?'':'s')+', '+(all.length-em)+' borrador'+(all.length-em===1?'':'es'):'';
   var list=all.filter(function(o){
     if(fl&&o.status!==fl)return false;
     if(!q)return true;
-    var t=[o.empresa,o.justificacion,o.fecha,fcorta(o.fecha),o.solicitante].concat((o.items||[]).map(function(i){return i.desc+' '+i.serie+' '+i.obs;})).join(' ').toLowerCase();
+    var t=[o.empresa,o.justificacion,o.fecha,fcorta(o.fecha),o.solicitante,o.usuario].concat((o.items||[]).map(function(i){return i.desc+' '+i.serie+' '+i.obs;})).join(' ').toLowerCase();
     return t.indexOf(q)>=0;
   });
-  box.innerHTML='';$('sempty').hidden=all.length>0;
+  box.innerHTML='';$('sempty').hidden=all.length>0;$('sempty').textContent='Todavía no hay pases guardados. Usa “Guardar borrador”, o al descargar el PDF/Word se guarda solo como emitido.';
   list.forEach(function(o){
     var d=document.createElement('div');d.className='sv'+(o.id===curId?' cur':'');
-    var n=(o.items||[]).length,np=(o.photos||[]).length;
+    var n=(o.items||[]).length,np=o.nfotos!=null?o.nfotos:(o.photos||[]).length;
     var mats=(o.items||[]).slice(0,3).map(function(i){return (i.cant?i.cant+' ':'')+i.desc;}).join(' · ')+(n>3?' …':'');
     d.innerHTML='<div><div class="t"><span class="tag '+(o.status==='emitido'?'em':'bo')+'">'+(o.status==='emitido'?'EMITIDO':'BORRADOR')+'</span>'+esc(o.empresa||'Sin empresa')+' · '+esc(fcorta(o.fecha))+'</div>'+
-      '<div class="m">'+n+(n===1?' renglón':' renglones')+(np?' · '+np+' foto'+(np===1?'':'s'):'')+' · '+(o.status==='emitido'?'emitido '+hora(o.emitido):'guardado '+hora(o.actualizado))+'</div>'+
+      '<div class="m">'+n+(n===1?' renglón':' renglones')+(np?' · '+np+' foto'+(np===1?'':'s'):'')+' · '+(o.status==='emitido'?'emitido '+hora(o.emitido):'guardado '+hora(o.actualizado))+(todos&&o.usuario?' · 👤 '+esc(o.usuario):'')+(o.pendiente?' · <b style="color:#a65d00">sin subir (falta señal)</b>':'')+'</div>'+
       (mats?'<div class="m">'+esc(mats)+'</div>':'')+'</div>'+
       '<div class="b"><button class="primary" data-a="open">Abrir</button><button class="ghost" data-a="copy" title="Usar como base para un pase nuevo">Duplicar</button><button class="ghost" data-a="del">Borrar</button></div>';
     d.querySelector('[data-a=open]').onclick=function(){abrirPase(o.id,false);};
     d.querySelector('[data-a=copy]').onclick=function(){abrirPase(o.id,true);};
     d.querySelector('[data-a=del]').onclick=async function(){
       if(armed(this,'¿Seguro?'))return;
-      await dbDel(o.id);if(curId===o.id){curId=null;curStatus='';curEmit='';save();estado();}
+      try{await dbDel(o.id);}catch(e){toast('No se pudo borrar: '+(e.message||e));return;}
+      if(curId===o.id){curId=null;curStatus='';curEmit='';save();estado();}
       listar();toast('Pase borrado');
     };
     box.appendChild(d);
   });
 }
+/* ---- entrar con PIN ---- */
+async function entrar(){
+  $('pinOk').disabled=true;$('loginMsg').hidden=true;
+  try{
+    var j=await api('login');USUARIO=j.usuario;ADMIN=!!j.admin;
+    try{localStorage.setItem('pasesPin',PIN);localStorage.setItem('pasesUsuario',USUARIO);}catch(e){}
+    $('login').hidden=true;$('userBar').hidden=false;$('userName').textContent=USUARIO;$('todosBox').hidden=!ADMIN;
+    await subirPendientes();listar();
+  }catch(e){
+    if(/PIN/i.test(e.message)||!PIN){PIN='';try{localStorage.removeItem('pasesPin');}catch(x){}$('login').hidden=false;$('loginMsg').hidden=false;$('loginMsg').textContent=e.message;}
+    else{ /* sin señal: deja trabajar; guarda en el equipo hasta que haya señal */
+      try{USUARIO=localStorage.getItem('pasesUsuario')||'';}catch(x){}
+      if(!USUARIO){$('login').hidden=false;$('loginMsg').hidden=false;$('loginMsg').textContent='Sin conexión. Conéctate para entrar la primera vez.';}
+      else{$('login').hidden=true;$('userBar').hidden=false;$('userName').textContent=USUARIO+' (sin conexión)';toast('Sin conexión: lo que guardes se sube cuando haya señal');}
+    }
+  }
+  $('pinOk').disabled=false;
+}
+$('pinOk').onclick=function(){PIN=$('pinIn').value.trim();if(PIN)entrar();};
+$('pinIn').addEventListener('keydown',function(e){if(e.key==='Enter')$('pinOk').click();});
+$('logout').onclick=function(e){e.preventDefault();try{localStorage.removeItem('pasesPin');localStorage.removeItem('pasesUsuario');localStorage.removeItem('salidaWordDraft');}catch(x){}location.reload();};
+$('verTodos').addEventListener('change',listar);
+window.addEventListener('online',function(){if(USUARIO)subirPendientes().then(listar);else if(PIN)entrar();});
+if(PIN)entrar();else $('login').hidden=false;
 $('btnSave').onclick=function(){guardarPase(curStatus==='emitido'?'emitido':'borrador',false).catch(function(e){toast('No se pudo guardar: '+(e.message||e));});};
 $('sbuscar').addEventListener('input',listar);$('sfiltro').addEventListener('change',listar);
 /* guarda solo cada cierto tiempo si ya es un pase guardado (incluye fotos) */
